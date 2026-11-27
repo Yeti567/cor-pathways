@@ -174,6 +174,7 @@ const actionGroups = [
       "createWorker",
       "sendWorkerInvite",
       "sendWorkerInvites",
+      "createWorkerInviteLinkAction",
       "importWorkersFromCsv",
       "readPeopleSpreadsheet",
       "addPeople",

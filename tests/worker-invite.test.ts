@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
 import { APP_NAME } from "@/lib/brand";
-import { buildWorkerInviteEmail, createWorkerAccount, sendWorkerInviteByEmail } from "@/lib/worker-invite";
+import {
+  buildWorkerInviteEmail,
+  createWorkerAccount,
+  createWorkerInviteLink,
+  sendWorkerInviteByEmail,
+} from "@/lib/worker-invite";
 
 const ACTION_LINK = "https://iasq.supabase.co/auth/v1/verify?token=abc&type=invite&redirect_to=https://corpathway360.com/auth/confirm";
 const HASHED_TOKEN = "hashed-token-abc";
@@ -155,7 +160,8 @@ describe("sendWorkerInviteByEmail", () => {
       isDemoTenant: notDemo,
     });
 
-    expect(result).toEqual({ ok: true });
+    // Resend's id comes back so delivery webhooks can be matched to the worker.
+    expect(result).toEqual({ ok: true, emailId: "email_2" });
     expect(generateLink).toHaveBeenCalledWith({
       type: "magiclink",
       email: "dana@acme.test",
@@ -254,5 +260,68 @@ describe("sendWorkerInviteByEmail", () => {
 
     expect(result).toEqual({ ok: false, error: "Inviting workers is disabled in the demo." });
     expect(generateLink).not.toHaveBeenCalled();
+  });
+});
+
+describe("createWorkerInviteLink", () => {
+  const params = {
+    email: "dana@acme.test",
+    redirectTo: "https://corpathway360.com/auth/confirm",
+    tenantId: "tenant-1",
+  };
+
+  it("returns the same magic link the email would carry, pointed at our confirm page", async () => {
+    const generateLink = vi.fn(okGenerateLink);
+    const client = { auth: { admin: { generateLink } } } as unknown as SupabaseClient<Database>;
+
+    const result = await createWorkerInviteLink(client, params, { isDemoTenant: async () => false });
+
+    expect(result).toEqual({ ok: true, link: EXPECTED_MAGIC_LINK });
+    expect(generateLink).toHaveBeenCalledWith({
+      type: "magiclink",
+      email: "dana@acme.test",
+      options: { redirectTo: params.redirectTo },
+    });
+  });
+
+  it("marks a first-time link so the password step cannot be skipped", async () => {
+    const generateLink = vi.fn(okGenerateLink);
+    const client = { auth: { admin: { generateLink } } } as unknown as SupabaseClient<Database>;
+
+    const result = await createWorkerInviteLink(
+      client,
+      { ...params, requireSetup: true },
+      { isDemoTenant: async () => false },
+    );
+
+    expect(result.ok && result.link).toContain("setup=1");
+  });
+
+  it("never hands out Supabase's own verify link, which redeems on GET", async () => {
+    const client = adminClientWithGenerateLink(okGenerateLink);
+
+    const result = await createWorkerInviteLink(client, params, { isDemoTenant: async () => false });
+
+    expect(result.ok && result.link).not.toContain("supabase.co");
+  });
+
+  it("refuses in a demo tenant", async () => {
+    const generateLink = vi.fn(okGenerateLink);
+    const client = { auth: { admin: { generateLink } } } as unknown as SupabaseClient<Database>;
+
+    const result = await createWorkerInviteLink(client, params, { isDemoTenant: async () => true });
+
+    expect(result).toEqual({ ok: false, error: "Inviting workers is disabled in the demo." });
+    expect(generateLink).not.toHaveBeenCalled();
+  });
+
+  it("reports a failure when no token comes back", async () => {
+    const client = adminClientWithGenerateLink(() =>
+      Promise.resolve({ data: { user: null, properties: null }, error: { message: "User not found" } }),
+    );
+
+    const result = await createWorkerInviteLink(client, params, { isDemoTenant: async () => false });
+
+    expect(result).toEqual({ ok: false, error: "User not found" });
   });
 });

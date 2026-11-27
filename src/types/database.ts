@@ -57,6 +57,17 @@ export type TenantScopedTable =
   | "contracted_driver_observation"
   | "maintenance_work_order_labour";
 
+// What happened to a worker's latest invitation. "sent" and "link_copied" are
+// written by the app; the rest arrive from Resend through /api/resend-webhook.
+export type InviteDeliveryStatus =
+  | "sent"
+  | "link_copied"
+  | "delivery_delayed"
+  | "delivered"
+  | "bounced"
+  | "failed"
+  | "complained";
+
 type TenantScopedRow = {
   id: string;
   tenant_id: string;
@@ -1614,6 +1625,12 @@ export type Database = {
           invite_sent_at: string | null;
           // Stamped by trigger from auth.users.email_confirmed_at.
           invite_accepted_at: string | null;
+          // Resend's id for the latest invitation email; what /api/resend-webhook
+          // matches delivery events on. Null for a copied link or no send yet.
+          invite_email_id: string | null;
+          invite_delivery_status: InviteDeliveryStatus | null;
+          invite_delivery_detail: string | null;
+          invite_delivery_status_at: string | null;
         };
         Insert: Partial<Database["public"]["Tables"]["users"]["Row"]> & Pick<Database["public"]["Tables"]["users"]["Row"], "id" | "tenant_id" | "email" | "full_name" | "power_level">;
         Update: Partial<Database["public"]["Tables"]["users"]["Row"]>;

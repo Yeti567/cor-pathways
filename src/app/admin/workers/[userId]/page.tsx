@@ -38,6 +38,8 @@ import {
   reachOptions,
 } from "@/lib/access-control";
 import { requireAppUser, type PermissionProfileRow } from "@/lib/current-user";
+import { describeInviteDelivery } from "@/lib/invite-delivery";
+import { CopyInviteLinkButton } from "./CopyInviteLinkButton";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import {
@@ -133,6 +135,8 @@ export default async function WorkerDetailPage({ params, searchParams }: WorkerD
       )}`,
     );
   }
+
+  const delivery = describeInviteDelivery(worker.invite_delivery_status);
 
   const [
     { data: permissionProfiles },
@@ -290,7 +294,16 @@ export default async function WorkerDetailPage({ params, searchParams }: WorkerD
         >
           {worker.invite_accepted_at ? "Signed up" : worker.invite_sent_at ? "Invited, waiting" : "Not invited"}
         </span>
-        <form action={sendWorkerInvite} className="ml-auto">
+        {!worker.invite_accepted_at && delivery ? (
+          <span
+            className={`rounded-md px-2 py-1 text-xs font-semibold ${delivery.className}`}
+            title={worker.invite_delivery_detail ? `${delivery.hint} (${worker.invite_delivery_detail})` : delivery.hint}
+          >
+            {delivery.label}
+          </span>
+        ) : null}
+        <div className="ml-auto flex flex-wrap items-start justify-end gap-2">
+        <form action={sendWorkerInvite}>
           <input type="hidden" name="userId" value={userId} />
           <button
             className="inline-flex h-9 items-center gap-2 rounded-md border border-[var(--border)] bg-white px-3 text-sm font-semibold text-[var(--ink)] transition hover:bg-[var(--surface-muted)] hover:text-[var(--primary)]"
@@ -305,6 +318,8 @@ export default async function WorkerDetailPage({ params, searchParams }: WorkerD
             {worker.invite_sent_at ? "Resend invitation" : "Send invitation"}
           </button>
         </form>
+        <CopyInviteLinkButton userId={userId} />
+        </div>
       </div>
 
       <div className="grid gap-6 xl:grid-cols-[220px_1fr]">

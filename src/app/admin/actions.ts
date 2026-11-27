@@ -72,7 +72,7 @@ import { type CorCanonicalElement, COR_FRAMEWORKS, elementNumberForCanonical, is
 import { type Country, coerceCountry } from "@/lib/region";
 import type { WorkOrderStatus, WorkType } from "@/lib/trades";
 import { isDemoTenant } from "@/lib/demo";
-import { createWorkerAccount, sendWorkerInviteByEmail } from "@/lib/worker-invite";
+import { createWorkerAccount, createWorkerInviteLink, sendWorkerInviteByEmail } from "@/lib/worker-invite";
 import { TRANSPORT_REQUIREMENTS } from "@/lib/transport-registry";
 import {
   duplicateMessage,
@@ -9600,9 +9600,20 @@ async function sendInvitesToWorkers(
     // Stamped only after a send that actually succeeded. A failed send that still
     // moved this column would leave the worker showing as invited, which is the
     // one state nobody would think to look at again.
+    //
+    // The delivery columns restart with every send: the Resend id is what the
+    // delivery webhook matches on, and a bounce on last week's email says nothing
+    // about this one.
+    const now = new Date().toISOString();
     await adminSupabase
       .from("users")
-      .update({ invite_sent_at: new Date().toISOString() })
+      .update({
+        invite_sent_at: now,
+        invite_email_id: result.emailId,
+        invite_delivery_status: "sent",
+        invite_delivery_detail: null,
+        invite_delivery_status_at: now,
+      })
       .eq("id", target.id)
       .eq("tenant_id", context.appUser.tenant_id);
 
@@ -9610,6 +9621,81 @@ async function sendInvitesToWorkers(
   }
 
   return { failures, sent };
+}
+
+export type WorkerInviteLinkActionResult = { ok: true; link: string } | { ok: false; error: string };
+
+/**
+ * Mints a worker's sign-in link for the office to text them, for the worker whose
+ * invitation email is sitting in a junk folder or a quarantine they cannot see.
+ *
+ * Returns the link to the caller rather than redirecting, because the page has to
+ * put it on the clipboard. Same guard and tenant scoping as sending an invitation:
+ * the link signs in as that worker, so it must never reach anybody but a worker
+ * manager in the worker's own company.
+ *
+ * It counts as an invitation: invite_sent_at is stamped so the worker stops
+ * showing as "Not invited", and the delivery status records that the link went
+ * out by hand, which also tells the admin the emailed link (if any) is now dead.
+ */
+export async function createWorkerInviteLinkAction(userId: string): Promise<WorkerInviteLinkActionResult> {
+  const context = await requireWorkerManager();
+  const adminSupabase = createSupabaseAdminClient();
+
+  if (!adminSupabase) {
+    return { ok: false, error: "SUPABASE_SERVICE_ROLE_KEY is required to create invitation links." };
+  }
+
+  if (!userId) {
+    return { ok: false, error: "Choose a worker first." };
+  }
+
+  const { data: target } = await adminSupabase
+    .from("users")
+    .select("id, email, full_name, invite_accepted_at")
+    .eq("id", userId)
+    .eq("tenant_id", context.appUser.tenant_id)
+    .maybeSingle<WorkerInviteTargetRow>();
+
+  if (!target) {
+    return { ok: false, error: "That worker was not found." };
+  }
+
+  const result = await createWorkerInviteLink(adminSupabase, {
+    email: target.email,
+    redirectTo: `${process.env.NEXT_PUBLIC_APP_URL ?? "http://127.0.0.1:3000"}/auth/confirm`,
+    requireSetup: target.invite_accepted_at === null,
+    tenantId: context.appUser.tenant_id,
+  });
+
+  if (!result.ok) {
+    return result;
+  }
+
+  const now = new Date().toISOString();
+  await adminSupabase
+    .from("users")
+    .update({
+      invite_sent_at: now,
+      invite_email_id: null,
+      invite_delivery_status: "link_copied",
+      invite_delivery_detail: null,
+      invite_delivery_status_at: now,
+    })
+    .eq("id", target.id)
+    .eq("tenant_id", context.appUser.tenant_id);
+
+  await recordAppUserAuditEvent(context.appUser, {
+    action: "worker.invite_link",
+    entityId: target.id,
+    entityTable: "users",
+    metadata: {},
+  });
+
+  revalidatePath("/admin/workers");
+  revalidatePath(`/admin/workers/${target.id}`);
+
+  return { ok: true, link: result.link };
 }
 
 function summarizeInviteSend(sent: string[], failures: string[]): string {

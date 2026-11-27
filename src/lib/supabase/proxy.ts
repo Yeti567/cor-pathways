@@ -16,6 +16,8 @@ const PUBLIC_PATH_PREFIXES = [
   // (which carry no session cookie) get 307'd to the login page and never run.
   "/api/cron",
   "/api/email-delivery",
+  // Resend delivery webhooks: verified by Svix signature inside the route.
+  "/api/resend-webhook",
   ...(process.env.NODE_ENV === "production" ? [] : ["/e2e-fixtures"]),
 ];
 const PUBLIC_PATHS = ["/", "/manifest.webmanifest", "/sw.js"];

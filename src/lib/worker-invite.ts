@@ -53,7 +53,19 @@ export type WorkerAccountResult =
   | { ok: true; user: User }
   | { ok: false; error: string };
 
-export type WorkerInviteResult = { ok: true } | { ok: false; error: string };
+// emailId is Resend's id for the message, kept so delivery events (delivered,
+// bounced, marked as spam) posted to /api/resend-webhook can be matched back to
+// the worker. Null when Resend accepted the email but returned no id.
+export type WorkerInviteResult = { ok: true; emailId: string | null } | { ok: false; error: string };
+
+export type WorkerInviteLinkParams = {
+  email: string;
+  redirectTo: string;
+  requireSetup?: boolean;
+  tenantId: string;
+};
+
+export type WorkerInviteLinkResult = { ok: true; link: string } | { ok: false; error: string };
 
 export type WorkerInviteEmail = {
   subject: string;
@@ -217,32 +229,14 @@ export async function sendWorkerInviteByEmail(
     };
   }
 
-  // The marker rides on redirectTo rather than being decided at verify time,
-  // because by the time the link is redeemed the evidence is gone: verifyOtp has
-  // already stamped email_confirmed_at, so "has this person ever completed setup"
-  // reads as yes for everybody. Here, before the send, it is still knowable.
-  const redirectTo = withAccountSetupMarker(params.redirectTo, params.requireSetup === true);
+  const minted = await mintInviteLink(adminSupabase, params);
 
-  const { data, error } = await adminSupabase.auth.admin.generateLink({
-    type: "magiclink",
-    email: params.email,
-    options: {
-      redirectTo,
-    },
-  });
-
-  const actionLink = buildEmailConfirmationLink({
-    properties: data?.properties,
-    redirectTo,
-    type: "magiclink",
-  });
-
-  if (error || !actionLink) {
-    return { ok: false, error: error?.message ?? "No invitation link was returned, so no email was sent." };
+  if (!minted.ok) {
+    return { ok: false, error: `${minted.error} No email was sent.` };
   }
 
   const email = buildWorkerInviteEmail({
-    actionLink,
+    actionLink: minted.link,
     companyName: params.companyName,
     fullName: params.fullName,
   });
@@ -258,5 +252,64 @@ export async function sendWorkerInviteByEmail(
     return { ok: false, error: sendResult.error };
   }
 
-  return { ok: true };
+  return { ok: true, emailId: sendResult.id };
+}
+
+/**
+ * Mints the same sign-in link the invitation email carries, without emailing it,
+ * so the office can text it to a worker whose email is not getting through.
+ *
+ * Field crews live on their phones and many barely check email, and a new sending
+ * domain pointing at a vercel.app address is exactly what spam filters quarantine.
+ * A text from the office they already know sidesteps both.
+ *
+ * The link is a credential: whoever holds it can sign in as that worker until it
+ * is used or expires. It is handed only to a worker manager in their own tenant
+ * (enforced by the calling action), and minting it replaces any link already sent
+ * by email, the same as a resend does. Text-message link previews are safe:
+ * /auth/confirm will not redeem the token on a plain GET.
+ */
+export async function createWorkerInviteLink(
+  adminSupabase: AdminClient,
+  params: WorkerInviteLinkParams,
+  deps: Pick<InviteDeps, "isDemoTenant"> = {},
+): Promise<WorkerInviteLinkResult> {
+  const checkDemoTenant = deps.isDemoTenant ?? isDemoTenant;
+
+  if (await checkDemoTenant(adminSupabase, params.tenantId)) {
+    return { ok: false, error: "Inviting workers is disabled in the demo." };
+  }
+
+  return mintInviteLink(adminSupabase, params);
+}
+
+async function mintInviteLink(
+  adminSupabase: AdminClient,
+  params: WorkerInviteLinkParams,
+): Promise<WorkerInviteLinkResult> {
+  // The marker rides on redirectTo rather than being decided at verify time,
+  // because by the time the link is redeemed the evidence is gone: verifyOtp has
+  // already stamped email_confirmed_at, so "has this person ever completed setup"
+  // reads as yes for everybody. Here, before the send, it is still knowable.
+  const redirectTo = withAccountSetupMarker(params.redirectTo, params.requireSetup === true);
+
+  const { data, error } = await adminSupabase.auth.admin.generateLink({
+    type: "magiclink",
+    email: params.email,
+    options: {
+      redirectTo,
+    },
+  });
+
+  const link = buildEmailConfirmationLink({
+    properties: data?.properties,
+    redirectTo,
+    type: "magiclink",
+  });
+
+  if (error || !link) {
+    return { ok: false, error: error?.message ?? "No invitation link was returned." };
+  }
+
+  return { ok: true, link };
 }

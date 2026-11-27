@@ -14,6 +14,7 @@ import {
 import { buildCertificationDeficiencySummaries, sendCertificationExpiryNotifications } from "@/lib/certification-reminders";
 import { requireAppUser, type PermissionProfileRow } from "@/lib/current-user";
 import { selectAllRowsResult } from "@/lib/supabase/select-all-result";
+import { describeInviteDelivery } from "@/lib/invite-delivery";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 import { workerImportTemplateFilename, workerImportTemplateHeaders } from "@/lib/worker-import";
 import type { Database } from "@/types/database";
@@ -33,6 +34,7 @@ type WorkerUserRow = Pick<
   | "id"
   | "invite_accepted_at"
   | "invite_sent_at"
+  | "invite_delivery_status"
   | "permission_profile_id"
   | "power_level"
 >;
@@ -110,7 +112,7 @@ export default async function WorkersPage({ searchParams }: WorkersPageProps) {
     await Promise.all([
       supabase
         .from("users")
-        .select("id, email, full_name, power_level, app_access, permission_profile_id, active, invite_sent_at, invite_accepted_at")
+        .select("id, email, full_name, power_level, app_access, permission_profile_id, active, invite_sent_at, invite_accepted_at, invite_delivery_status")
         .eq("tenant_id", context.appUser.tenant_id)
         .order("full_name")
         .returns<WorkerUserRow[]>(),
@@ -300,6 +302,7 @@ export default async function WorkersPage({ searchParams }: WorkersPageProps) {
                 const profile = profileByUserId.get(user.id);
                 const certificationCount = profile ? certificationCountByProfileId.get(profile.id) ?? 0 : 0;
                 const state = inviteState(user);
+                const delivery = describeInviteDelivery(user.invite_delivery_status);
 
                 return (
                   <div
@@ -342,11 +345,21 @@ export default async function WorkersPage({ searchParams }: WorkersPageProps) {
                       {certificationCount} {certificationCount === 1 ? "ticket" : "tickets"}
                     </Link>
                     <p className="truncate text-sm text-[var(--ink-muted)]">{profile?.phone ?? "Not set"}</p>
-                    <span
-                      className={`inline-flex w-fit items-center rounded-md px-2 py-1 text-xs font-semibold ${inviteStateStyles[state]}`}
-                    >
-                      {inviteStateLabels[state]}
-                    </span>
+                    <div className="flex flex-col gap-1">
+                      <span
+                        className={`inline-flex w-fit items-center rounded-md px-2 py-1 text-xs font-semibold ${inviteStateStyles[state]}`}
+                      >
+                        {inviteStateLabels[state]}
+                      </span>
+                      {state === "pending" && delivery ? (
+                        <span
+                          className={`inline-flex w-fit items-center rounded-md px-2 py-0.5 text-[11px] font-semibold ${delivery.className}`}
+                          title={delivery.hint}
+                        >
+                          {delivery.label}
+                        </span>
+                      ) : null}
+                    </div>
                     <Link
                       className="inline-flex h-9 items-center justify-center rounded-md border border-[var(--border)] bg-white px-3 text-sm font-semibold text-[var(--ink)] transition hover:bg-[var(--surface-muted)]"
                       href={`/admin/workers/${user.id}`}
